@@ -19,7 +19,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;
 body{background:#fff;color:#000}
 html.dark body{background:#000;color:#fff}
 #stage{position:absolute;top:0;left:0;right:0;bottom:80px}
-#face{position:absolute;top:50%;left:50%;width:200px;height:90px;margin:-80px 0 0 -100px;
+#face{position:absolute;top:50%;left:50%;width:200px;height:90px;margin:-25px 0 0 -100px;
   -webkit-transition:-webkit-transform .5s;transition:transform .5s}
 #bob{position:absolute;top:0;left:0;right:0;bottom:0}
 .eye{position:absolute;top:0;width:64px;height:84px;background:#000;border-radius:22px;overflow:hidden;
@@ -91,6 +91,9 @@ html.dark #card{background:#000;color:#fff;border-color:#fff}
 html.dark .seg.sel{background:#fff;color:#000}
 select{font-size:16px;padding:6px 8px;border:2px solid currentColor;border-radius:10px;background:transparent;color:inherit;
   -webkit-appearance:none;margin-right:6px}
+.f{width:100%;box-sizing:border-box;font-size:16px;padding:7px 12px;border:2px solid currentColor;border-radius:12px;background:transparent;color:inherit;outline:none;-webkit-appearance:none;-webkit-user-select:text;user-select:text}
+.row{margin-bottom:10px}
+#card{max-height:92%;overflow-y:auto;-webkit-overflow-scrolling:touch}
 #ok{display:block;width:100%;margin-top:4px;padding:11px;border:0;border-radius:18px;background:#000;color:#fff;font-size:16px;-webkit-appearance:none}
 html.dark #ok{background:#fff;color:#000}
 </style>
@@ -125,6 +128,11 @@ html.dark #ok{background:#fff;color:#000}
       <span class="seg" id="sOn">Açık</span><span class="seg" id="sOff">Kapalı</span></div>
     <div class="row" id="sleepRow"><div class="lbl">Dokunulmazsa şu süre sonra uyusun</div>
       <select id="idle"></select></div>
+    <div class="row"><div class="lbl">Ses</div><select id="voice" class="f">
+      <option value="Leda">Minik (Leda)</option><option value="Puck">Neşeli (Puck)</option><option value="Zephyr">Parlak (Zephyr)</option>
+      <option value="Aoede">Yumuşak (Aoede)</option><option value="Kore">Net (Kore)</option></select></div>
+    <div class="row"><div class="lbl">Yapay zeka adresi</div><input id="url" class="f" type="url" autocapitalize="off" autocorrect="off" placeholder="https://....workers.dev"></div>
+    <div class="row"><div class="lbl">Pet şifresi</div><input id="key" class="f" type="password"></div>
     <button id="ok">Tamam</button>
   </div>
 </div>
@@ -139,7 +147,7 @@ var txt = $("txt");
 var root = document.documentElement;
 
 /* ayarlar */
-var S = { name: "Bolt", theme: "light", sleepOn: true, idleMin: 5 };
+var S = { name: "Bolt", theme: "light", sleepOn: true, idleMin: 5, voice: "Leda", url: "", key: "" };
 try {
   var saved = JSON.parse(localStorage.getItem("petSettings") || "null");
   if (saved) { for (var k in saved) { if (saved.hasOwnProperty(k)) { S[k] = saved[k]; } } }
@@ -214,22 +222,68 @@ function wander() {
 }
 
 /* konuşma */
-function speak(text, m) {
+var AC = window.AudioContext || window.webkitAudioContext, ctx = null, src = null, cache = {}, hist = [], busy = false;
+try { hist = JSON.parse(localStorage.getItem("petHist") || "[]"); } catch (e) {}
+function unlock() {
+  if (!AC) { return; }
+  if (!ctx) { ctx = new AC(); }
+  if (ctx.state === "suspended") { ctx.resume(); }
+  var n = ctx.createBufferSource(); n.buffer = ctx.createBuffer(1, 1, 22050); n.connect(ctx.destination); n.start(0);
+}
+document.addEventListener("touchend", unlock, false);
+document.addEventListener("click", unlock, false);
+
+function show(text, m, ms) {
   bubble.innerHTML = "";
   bubble.appendChild(document.createTextNode(text));
-  var dur = Math.max(2200, text.length * 110);
+  var dur = ms || Math.max(2200, text.length * 90);
   mood(m, dur);
   document.body.className = "talking";
   clearTimeout(talkTimer);
   talkTimer = setTimeout(function () { document.body.className = ""; }, dur);
+}
+function phoneVoice(text) {
   try {
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
       var u = new SpeechSynthesisUtterance(text);
-      u.lang = "tr-TR"; u.pitch = 1.9; u.rate = 1.0;
+      u.lang = "tr-TR"; u.pitch = 1.9;
       window.speechSynthesis.speak(u);
     }
   } catch (e) {}
+}
+function play(b64, text, m) {
+  if (!b64 || !ctx) { show(text, m); phoneVoice(text); return; }
+  var bin = window.atob(b64), a = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) { a[i] = bin.charCodeAt(i); }
+  ctx.decodeAudioData(a.buffer, function (buf) {
+    if (src) { try { src.stop(0); } catch (e) {} }
+    src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+    show(text, m, buf.duration * 1000 + 300);
+    src.start(0);
+  }, function () { show(text, m); phoneVoice(text); });
+}
+function post(data, ok, fail) {
+  var x = new XMLHttpRequest();
+  data.key = S.key; data.voice = S.voice; data.name = S.name;
+  x.open("POST", S.url, true);
+  x.setRequestHeader("Content-Type", "application/json");
+  x.timeout = 40000;
+  x.onload = function () {
+    var d = null;
+    try { d = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status === 200 && d) { ok(d); } else { fail(x.status); }
+  };
+  x.onerror = x.ontimeout = function () { fail(0); };
+  x.send(JSON.stringify(data));
+}
+function speak(text, m) {
+  if (!S.url) { show(text, m); phoneVoice(text); return; }
+  var id = S.voice + text;
+  if (cache[id]) { play(cache[id], text, m); return; }
+  show(text, m);
+  post({ say: text }, function (d) { if (d.audio) { cache[id] = d.audio; } play(d.audio, text, m); },
+    function () { phoneVoice(text); });
 }
 
 var happy = [
@@ -255,7 +309,47 @@ function reply() {
   speak(r[0], r[1]);
 }
 /* ileride yapay zeka bağlanacak yer */
-function handleSay(text) { reply(); }
+function handleSay(text) {
+  if (!S.url) { reply(); return; }
+  if (busy) { return; }
+  busy = true; touch();
+  bubble.innerHTML = "...";
+  mood("surprised", 40000);
+  hist.push({ r: "me", t: text }); hist = hist.slice(-12);
+  post({ history: hist }, function (d) {
+    busy = false; lastTouch = now();
+    hist.push({ r: "pet", t: d.t });
+    try { localStorage.setItem("petHist", JSON.stringify(hist)); } catch (e) {}
+    play(d.audio, d.t, d.m || "neutral");
+  }, function (code) {
+    busy = false; hist.pop();
+    show(code === 401 ? "Şifre yanlış gibi." : "Bağlanamadım, birazdan dene.", "sad");
+  });
+}
+
+/* okşama: parmağı yukarı ya da yana kaydır */
+var lx = 0, ly = 0, dist = 0, lastPet = 0, lastHeart = 0;
+var loves = ["Mmm, çok güzel!", "Hihi, gıdıklandım!", "Seni seviyorum.", "Biraz daha sev beni."];
+function heart() {
+  var z = document.createElement("div");
+  z.className = "z";
+  z.appendChild(document.createTextNode("\u2665"));
+  z.style.fontSize = (18 + Math.round(Math.random() * 12)) + "px";
+  z.style.left = Math.round(Math.random() * 160) + "px";
+  face.appendChild(z);
+  setTimeout(function () { if (z.parentNode) { z.parentNode.removeChild(z); } }, 3300);
+}
+$("stage").addEventListener("touchstart", function (e) { lx = e.touches[0].clientX; ly = e.touches[0].clientY; dist = 0; }, false);
+$("stage").addEventListener("touchmove", function (e) {
+  e.preventDefault();
+  var x = e.touches[0].clientX, y = e.touches[0].clientY;
+  dist += Math.abs(x - lx) + Math.abs(y - ly); lx = x; ly = y;
+  if (dist < 60) { return; }
+  lastTouch = now();
+  mood("happy", 2000);
+  if (now() - lastHeart > 200) { lastHeart = now(); heart(); }
+  if (now() - lastPet > 8000 && !busy) { lastPet = now(); speak(loves[Math.floor(Math.random() * loves.length)], "happy"); }
+}, false);
 face.addEventListener("click", reply, false);
 
 /* mikrofon */
@@ -322,6 +416,7 @@ function refreshPanel() {
   $("sOff").className = "seg" + (!S.sleepOn ? " sel" : "");
   $("sleepRow").style.display = S.sleepOn ? "block" : "none";
   $("idle").value = S.idleMin;
+  $("voice").value = S.voice; $("url").value = S.url; $("key").value = S.key;
 }
 function changed() { lastTouch = now(); saveSettings(); applyTheme(); setMood(baseMood()); }
 $("gear").addEventListener("click", function () { lastTouch = now(); setMood(baseMood()); refreshPanel(); $("ov").style.display = "block"; }, false);
@@ -333,6 +428,9 @@ $("idle").addEventListener("change", function () { S.idleMin = parseInt(this.val
 $("ok").addEventListener("click", function () {
   var n = $("nm").value.replace(/^\s+|\s+$/g, "");
   if (n) { S.name = n; }
+  S.voice = $("voice").value;
+  S.url = $("url").value.replace(/\s/g, ""); S.key = $("key").value;
+  unlock();
   changed();
   $("ov").style.display = "none";
   if (!isAsleep()) { speak("Ben " + S.name + "!", "happy"); }
